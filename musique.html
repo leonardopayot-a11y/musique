@@ -79,6 +79,9 @@ label.big{display:block;text-align:center;cursor:pointer}
 <script>
 const CFG={apiKey:"AIzaSyBPwfBPWjScvEpc7KXE6tNi_sgpR1b4nQs",authDomain:"boogie-maniacs.firebaseapp.com",projectId:"boogie-maniacs",storageBucket:"boogie-maniacs.firebasestorage.app",messagingSenderId:"935987548648",appId:"1:935987548648:web:7985366da37dbe19bd145d"};
 const ADM=['leonardo.payot@bluewin.ch'],FADE=5;
+const DEF={k:'',slow:'',fast:''};/* clé Google + liens des dossiers Drive (peuvent aussi être saisis dans l'app) */
+const DR=()=>({k:localStorage.getItem('bm-dk')||DEF.k,slow:localStorage.getItem('bm-ds')||DEF.slow,fast:localStorage.getItem('bm-df')||DEF.fast});
+const fid=x=>{const m=String(x).match(/folders\/([\w-]+)|[?&]id=([\w-]+)/);return m?(m[1]||m[2]):String(x).trim()};
 const $=s=>document.querySelector(s),au=$('#au');
 const req=r=>new Promise((ok,ko)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
 const done=t=>new Promise((ok,ko)=>{t.oncomplete=ok;t.onerror=t.onabort=()=>ko(t.error)});
@@ -132,6 +135,52 @@ async function doImport(files,lib){
  }
  await load();est();
  msg(n+' ajouté(s)'+(sk?', '+sk+' déjà présent(s)':'')+(bad?', '+bad+' échec(s)':'')+'. Estimation des tempos…');
+ await estimateMissing();
+}
+async function driveList(root,k){
+ const out=[],st=[root];
+ while(st.length){
+  const id=st.pop();let pt='';
+  do{
+   const u='https://www.googleapis.com/drive/v3/files?key='+k+'&q='+encodeURIComponent("'"+id+"' in parents and trashed=false")+'&fields=nextPageToken,files(id,name,mimeType,size)&pageSize=1000'+(pt?'&pageToken='+pt:'');
+   const r=await fetch(u);if(!r.ok)throw new Error('Drive '+r.status);
+   const j=await r.json();pt=j.nextPageToken||'';
+   for(const f of j.files){
+    if(f.mimeType==='application/vnd.google-apps.folder')st.push(f.id);
+    else if(/\.mp3$/i.test(f.name)||f.mimeType==='audio/mpeg')out.push(f);
+   }
+  }while(pt);
+ }
+ return out;
+}
+async function driveImport(lib){
+ if(busy)return;
+ const c=DR(),root=fid(c[lib]);
+ if(!c.k||!root)return msg('Renseigne d’abord la clé et le lien du dossier dans « Réglages du lien en ligne ».');
+ busy=true;hold();
+ try{
+  msg('Lecture du dossier en ligne…');
+  let L;
+  try{L=await driveList(root,c.k)}catch(e){return msg('Impossible de lire le dossier : vérifie la clé et que le dossier est partagé avec « Tous les utilisateurs disposant du lien ».')}
+  const d=await dbp;let n=0,sk=0,bad=0;
+  for(const f of L){
+   const id=lib+'|'+f.name+'|'+f.size;
+   if(T.some(t=>t.id===id)){sk++;msg('Téléchargement… '+(n+sk+bad)+' / '+L.length);continue}
+   try{
+    const r=await fetch('https://www.googleapis.com/drive/v3/files/'+f.id+'?alt=media&key='+c.k);
+    if(!r.ok)throw new Error('dl');
+    const blob=new Blob([await r.blob()],{type:'audio/mpeg'});
+    const base=f.name.replace(/\.[^.]+$/,''),t=tempoOf(base,'ignore');
+    const meta={id,lib,name:base,t,src:t?'indiqué':null};
+    const tx=d.transaction(['tracks','files'],'readwrite');
+    tx.objectStore('tracks').put(meta);tx.objectStore('files').put(blob,id);
+    await done(tx);n++;
+   }catch(e){bad++;if(e&&e.name==='QuotaExceededError'){msg('Espace plein : import arrêté.');break}}
+   msg('Téléchargement… '+(n+sk+bad)+' / '+L.length);
+  }
+  await load();est();
+  msg(n+' ajouté(s)'+(sk?', '+sk+' déjà présent(s)':'')+(bad?', '+bad+' échec(s)':'')+'. Estimation des tempos…');
+ }finally{busy=false;unhold()}
  await estimateMissing();
 }
 async function delTrack(id){
@@ -207,10 +256,15 @@ function render(){
   h+=ns&&nf?'<button class="big" data-alt="1">🔀 Lancer l’alterné</button>':'<p class="mu">Il faut au moins une Slow et une Fast (onglet « Importer »).</p>';
   v.innerHTML=h;
  }else{
-  v.innerHTML='<p class="mu">Choisis tous tes fichiers d’un coup (sur téléphone : appuie longuement sur un fichier, puis « Tout sélectionner »). Les tempos sont ensuite estimés automatiquement.</p>'
+  v.innerHTML='<p class="mu">Choisis tous tes fichiers d’un coup (iPhone : « Sélectionner » puis « Tout sélectionner » ; Android : appui long sur un fichier puis « Tout sélectionner »). Les tempos sont ensuite estimés automatiquement.</p>'
   +'<label class="big">➕ Ajouter des musiques SLOW<input id="fs" type="file" multiple accept="audio/*,.mp3" hidden></label>'
   +'<label class="big">➕ Ajouter des musiques FAST<input id="ff" type="file" multiple accept="audio/*,.mp3" hidden></label>'
   +'<button id="estall" class="big" style="background:var(--row);color:var(--tx)">Relancer l’estimation des tempos manquants ('+T.filter(t=>!t.t).length+')</button>'
+  +'<button id="dgs" class="big">☁️ Récupérer les SLOW depuis le lien</button><button id="dgf" class="big">☁️ Récupérer les FAST depuis le lien</button>'
+  +'<details style="margin-top:14px"><summary class="mu">⚙️ Réglages du lien en ligne</summary>'
+  +'<label class="mu" style="display:block;margin-top:10px">Clé Google<input id="dk" value="'+esc(DR().k)+'"></label>'
+  +'<label class="mu" style="display:block;margin-top:10px">Lien du dossier Slow<input id="ds" value="'+esc(DR().slow)+'"></label>'
+  +'<label class="mu" style="display:block;margin-top:10px">Lien du dossier Fast<input id="df" value="'+esc(DR().fast)+'"></label></details>'
   +'<p id="msg" class="mu"></p><p id="st" class="mu"></p>'
   +'<p class="mu">Les tempos estimés sont approximatifs (≈) : corrige-les dans le lecteur si besoin. Tes fichiers d’origine ne sont jamais modifiés : l’app garde une copie dans l’appareil.</p>';
   est();
@@ -236,14 +290,23 @@ const sil=new Audio((()=>{const n=8000,b=new Uint8Array(44+n),v=new DataView(b.b
 sil.loop=true;
 const hold=async()=>{sil.play().catch(()=>{});try{wl=await navigator.wakeLock.request('screen')}catch(e){}};
 const unhold=()=>{sil.pause();if(wl){wl.release().catch(()=>{});wl=null}};
+let gx=null,vol=1;
+const volOK=(()=>{try{au.volume=.5;const k=au.volume===.5;au.volume=1;return k}catch(e){return false}})();
+function gainOn(){
+ if(volOK||gx||P.fd==null)return;
+ try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();const src=ac.createMediaElementSource(au);gx=ac.createGain();src.connect(gx);gx.connect(ac.destination)}catch(e){gx=null}
+}
+const setVol=v=>{vol=v;if(gx)gx.gain.value=v;else au.volume=v};
+const unlockAudio=()=>{gainOn();if(gx&&ac.state!=='running')ac.resume().catch(()=>{})};
+document.addEventListener('click',unlockAudio,true);
 function tick(){
  clearInterval(tm);lastT=performance.now();
  tm=setInterval(()=>{
   const n=performance.now();if(!au.paused&&!cd)el+=(n-lastT)/1000;lastT=n;
   if(P.fd!=null&&el>=P.fd){
    const v=1-(el-P.fd)/FADE;
-   if(v<=0){au.pause();au.volume=1;el=0;clearInterval(tm)}else au.volume=v;
-  }else if(au.volume<1)au.volume=1;
+   if(v<=0){au.pause();setVol(1);el=0;clearInterval(tm)}else setVol(v);
+  }else if(vol<1)setVol(1);
  },250);
 }
 async function play(i,manual){
@@ -254,7 +317,7 @@ async function play(i,manual){
  const d=await dbp,f=await req(d.transaction('files').objectStore('files').get(t.id));
  if(!f||g!==gen)return;
  au.pause();if(url)URL.revokeObjectURL(url);
- url=URL.createObjectURL(f);au.src=url;au.volume=1;el=0;
+ url=URL.createObjectURL(f);au.src=url;setVol(1);el=0;
  au.preservesPitch=au.webkitPreservesPitch=au.mozPreservesPitch=true;
  $('#tt').textContent=t.name;$('#sk').value=0;setR(1);
  if('mediaSession' in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:t.name,artist:'Boogie Maniacs'});
@@ -288,10 +351,13 @@ $('#view').onclick=async e=>{
  else if(b.classList.contains('p')){Q=[...b.closest('.g').querySelectorAll('.row')].filter(r=>r.style.display!=='none').map(r=>r.querySelector('.p').dataset.id);play(Q.indexOf(d.id),true)}
  else if(d.del!==undefined){if(confirm('Retirer le groupe « '+d.del+' » (toutes ses musiques) de l’app ? Tes fichiers d’origine ne sont pas touchés.')&&confirm('Dernière confirmation : supprimer tout le groupe « '+d.del+' » définitivement de l’app ?'))await delGroup(V.tab,d.del)}
  else if(b.id==='estall')estimateMissing();
+ else if(b.id==='dgs')driveImport('slow');
+ else if(b.id==='dgf')driveImport('fast');
 };
 $('#view').onchange=e=>{
  const i=e.target.id;
  if(i==='af')V.first=e.target.value;
+ else if(i==='dk'||i==='ds'||i==='df')localStorage.setItem('bm-'+i,e.target.value.trim());
  else if(i==='fs'||i==='ff'){const fl=[...e.target.files];e.target.value='';doImport(fl,i==='fs'?'slow':'fast')}
 };
 $('#view').oninput=e=>{
@@ -325,7 +391,7 @@ $('#nx').onclick=()=>play(qi+1,true);
 $('#pv').onclick=()=>au.currentTime>3?(au.currentTime=0):play(qi-1,true);
 $('#sk').oninput=e=>{if(isFinite(au.duration))au.currentTime=au.duration*e.target.value/1000};
 au.ontimeupdate=()=>{$('#cu').textContent=fmt(au.currentTime);$('#du').textContent=fmt(au.duration);if(isFinite(au.duration))$('#sk').value=au.currentTime/au.duration*1000};
-au.onplay=()=>$('#pp').textContent=$('#mp').textContent='⏸';
+au.onplay=()=>{$('#pp').textContent=$('#mp').textContent='⏸';if(gx&&ac.state!=='running')ac.resume().catch(()=>{})};
 au.onpause=()=>$('#pp').textContent=$('#mp').textContent='▶';
 au.onended=()=>play(qi+1,false);
 try{const m=navigator.mediaSession;
