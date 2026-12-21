@@ -162,6 +162,7 @@ async function driveImport(lib){
   msg('Lecture du dossier en ligne…');
   let L;
   try{L=await driveList(root,c.k)}catch(e){return msg('Impossible de lire le dossier : vérifie la clé et que le dossier est partagé avec « Tous les utilisateurs disposant du lien ».')}
+  await mirror(lib,L);L=L.filter(f=>!ETAT.sup.includes(lib+'|'+f.name+'|'+f.size));
   const d=await dbp;let n=0,sk=0,bad=0;
   for(const f of L){
    const id=lib+'|'+f.name+'|'+f.size;
@@ -171,7 +172,7 @@ async function driveImport(lib){
     if(!r.ok)throw new Error('dl');
     const blob=new Blob([await r.blob()],{type:'audio/mpeg'});
     const base=f.name.replace(/\.[^.]+$/,''),t=tempoOf(base,'ignore');
-    const meta={id,lib,name:base,t,src:t?'indiqué':null};
+    const meta={id,lib,name:base,t,src:t?'indiqué':null,dr:1};
     const tx=d.transaction(['tracks','files'],'readwrite');
     tx.objectStore('tracks').put(meta);tx.objectStore('files').put(blob,id);
     await done(tx);n++;
@@ -241,7 +242,17 @@ async function autoEst(t){
 const badge=t=>t.t?'<small class="b">'+(t.src==='estimé'?'≈':'')+t.t+'T</small>':'';
 const row=t=>'<div class="row" data-n="'+esc(t.name.toLowerCase())+'"><button class="p" data-id="'+esc(t.id)+'">'+esc(t.name)+badge(t)+'</button>'+(V.edit?'<button class="x" data-rm="'+esc(t.id)+'" aria-label="Supprimer">🗑</button>':'')+'</div>';
 
+let ADMIN=localStorage.getItem('bm_adm')==='1';
 function render(){
+ const ib=document.querySelector('nav button[data-t=imp]');ib.style.display=ADMIN?'':'none';
+ if(!ADMIN){V.edit=false;if(V.tab==='imp')V.tab='slow'}
+ paint();
+ if(V.tab==='slow'||V.tab==='fast'){
+  const v=$('#view'),ed=v.querySelector('[data-edit]');if(ed&&!ADMIN)ed.remove();
+  v.insertAdjacentHTML('afterbegin','<button class="big" data-sync="'+V.tab+'">☁️ Mettre à jour les musiques</button>'+($('#msg')?'':'<p class="mu" id="msg"></p>'));
+ }
+}
+function paint(){
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===V.tab));
  const v=$('#view'),tab=V.tab;let h='';
  if(tab==='slow'||tab==='fast'){
@@ -340,6 +351,7 @@ $('#view').onclick=async e=>{
  const b=e.target.closest('button');if(!b)return;
  const d=b.dataset;
  if(d.g!==undefined){V.open[V.tab]=V.open[V.tab]===d.g?null:d.g;render()}
+ else if(d.sync){localStorage.setItem('bm-auto','1');await pullCfg();await driveImport(d.sync)}
  else if(d.edit){V.edit=!V.edit;render()}
  else if(d.rm!==undefined)await delTrack(d.rm)
  else if(d.shuf){Q=shuf(T.filter(t=>t.lib===V.tab).map(t=>t.id));play(0,true)}
@@ -403,22 +415,92 @@ $('#cl').onclick=()=>document.body.classList.remove('np');
 $('#mb').onclick=e=>{if(e.target.closest('#mp'))$('#pp').click();else document.body.classList.add('np')};
 
 /* Connexion (une seule fois, puis l'app reste ouverte tant qu'on ne se déconnecte pas) */
+let pullCfg=async()=>{};
+let ETAT={sup:[],tempos:{}},pushEtat=async()=>{};
+try{ETAT=Object.assign(ETAT,JSON.parse(localStorage.getItem('bm-etat'))||{})}catch(e){}
+async function drop(ids){
+ if(!ids.length)return;
+ const d=await dbp,tx=d.transaction(['tracks','files'],'readwrite');
+ for(const id of ids){tx.objectStore('tracks').delete(id);tx.objectStore('files').delete(id)}
+ await done(tx);
+}
+/* retire les musiques venues de Drive qui n'y sont plus (jamais celles ajoutées à la main) */
+async function mirror(lib,L){
+ if(!L.length)return;
+ const ids=new Set(L.map(f=>lib+'|'+f.name+'|'+f.size)),gone=[];
+ for(const t of T.filter(t=>t.lib===lib)){
+  if(ids.has(t.id)){if(!t.dr){t.dr=1;await saveMeta(t)}}else if(t.dr)gone.push(t.id);
+ }
+ await drop(gone);await load();render();
+}
+/* suppressions et tempos partagés */
+async function applyEtat(){
+ await load();
+ await drop(T.filter(t=>ETAT.sup.includes(t.id)).map(t=>t.id));
+ const up={};
+ for(const t of T){
+  const v=ETAT.tempos[t.id];
+  if(v&&t.t!==v){t.t=v;t.src='estimé';await saveMeta(t)}
+  else if(!v&&t.t)up[t.id]=t.t;
+ }
+ await load();render();
+ if(ADMIN&&Object.keys(up).length)await pushEtat({tempos:up});
+}
+async function autoSync(){
+ if(localStorage.getItem('bm-auto')!=='1'||!navigator.onLine||busy)return;
+ await driveImport('slow');await driveImport('fast');
+}
+const wrapDel=f=>async(...a)=>{
+ const before=T.map(t=>t.id);await f(...a);
+ const now=new Set(T.map(t=>t.id)),gone=before.filter(id=>!now.has(id));
+ if(ADMIN&&gone.length)await pushEtat({add:gone});
+};
+delTrack=wrapDel(delTrack);delGroup=wrapDel(delGroup);
+const imp0=doImport;
+doImport=async(files,lib)=>{
+ const ids=[...files].map(f=>lib+'|'+f.name+'|'+f.size).filter(id=>ETAT.sup.includes(id));
+ if(ADMIN&&ids.length){ETAT.sup=ETAT.sup.filter(id=>!ids.includes(id));await pushEtat({remove:ids})}
+ await imp0(files,lib);await applyEtat();
+};
+const est0=estimateMissing;
+estimateMissing=async()=>{await est0();await applyEtat()};
 const unlock=()=>document.body.classList.remove('lock');
 if(localStorage.getItem('bm_in')==='1')unlock();
 (async()=>{
  const G='https://www.gstatic.com/firebasejs/10.14.1/';let B,auth;
- try{const [a,b]=await Promise.all([import(G+'firebase-app.js'),import(G+'firebase-auth.js')]);B=b;auth=b.getAuth(a.initializeApp(CFG))}
+ try{const [a,b]=await Promise.all([import(G+'firebase-app.js'),import(G+'firebase-auth.js')]);B=b;const app=a.initializeApp(CFG);auth=b.getAuth(app);
+  const F=await import(G+'firebase-firestore.js'),db=F.getFirestore(app),ref=F.doc(db,'musiques','reglages'),eref=F.doc(db,'musiques','etat');
+  let watching=false;
+  pushEtat=async({add,remove,tempos})=>{const x={};
+   if(add&&add.length)x.sup=F.arrayUnion(...add);
+   if(remove&&remove.length)x.sup=F.arrayRemove(...remove);
+   if(tempos)x.tempos=tempos;
+   try{await F.setDoc(eref,x,{merge:true})}catch(e){}};
+  b.watch=()=>{if(watching)return;watching=true;F.onSnapshot(eref,async n=>{const x=n.data()||{};
+   ETAT={sup:x.sup||[],tempos:x.tempos||{}};try{localStorage.setItem('bm-etat',JSON.stringify(ETAT))}catch(e){}
+   await applyEtat()},()=>{watching=false})};
+  pullCfg=async()=>{try{
+   if(ADMIN&&localStorage.getItem('bm-dk')){await F.setDoc(ref,{k:DR().k,slow:DR().slow,fast:DR().fast});return}
+   const x=(await F.getDoc(ref)).data();if(x){localStorage.setItem('bm-dk',x.k||'');localStorage.setItem('bm-ds',x.slow||'');localStorage.setItem('bm-df',x.fast||'')}
+  }catch(e){}};
+  b.danseur=async u=>(await F.getDoc(F.doc(db,'danseurs',u.email.toLowerCase()))).exists();}
  catch(e){if(localStorage.getItem('bm_in')!=='1')$('#lm').textContent='Connexion impossible : il faut du réseau pour te connecter la première fois.';return}
- B.onAuthStateChanged(auth,u=>{
-  if(u&&ADM.includes((u.email||'').toLowerCase())){localStorage.setItem('bm_in','1');unlock()}
+ B.onAuthStateChanged(auth,async u=>{
+  const adm=!!u&&ADM.includes((u.email||'').toLowerCase());
+  let ok=adm;
+  if(u&&!adm){try{ok=await B.danseur(u)}catch(e){ok=localStorage.getItem('bm_in')==='1'&&!navigator.onLine}}
+  if(ok){ADMIN=adm;localStorage.setItem('bm_in','1');localStorage.setItem('bm_adm',adm?'1':'0');unlock();await pullCfg();render();B.watch();autoSync()}
   else{
    if(u){$('#lm').textContent='Accès réservé.';B.signOut(auth)}
-   localStorage.removeItem('bm_in');au.pause();document.body.classList.add('lock');
+   localStorage.removeItem('bm_in');localStorage.removeItem('bm_adm');au.pause();document.body.classList.add('lock');
   }
  });
  $('#lb').onclick=async()=>{$('#lm').textContent='';try{await B.signInWithEmailAndPassword(auth,$('#le').value.trim(),$('#lp').value)}catch(e){$('#lm').textContent='E-mail ou mot de passe incorrect.'}};
  $('#out').onclick=()=>{localStorage.removeItem('bm_in');B.signOut(auth)};
 })();
+
+let lastAuto=Date.now();
+document.addEventListener('visibilitychange',async()=>{if(!document.hidden&&Date.now()-lastAuto>600000&&!document.body.classList.contains('lock')){lastAuto=Date.now();await pullCfg();autoSync()}});
 
 sync();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
