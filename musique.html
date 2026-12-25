@@ -20,6 +20,8 @@ header button{margin-left:auto;background:none;border:1px solid #fff8;border-rad
 nav{display:flex;position:sticky;top:0;z-index:5;background:var(--bg)}
 nav button{flex:1;padding:14px 2px;background:none;border:0;border-bottom:3px solid transparent;color:var(--mu);font-weight:600;font-size:15px}
 nav button.on{color:var(--tx);border-color:var(--mg)}
+body.home nav{display:none}
+header img,header span{cursor:pointer}
 #view{padding:8px 10px}
 .mu{color:var(--mu)}
 .gh{width:100%;text-align:left;padding:14px 10px;background:none;border:0;border-bottom:1px solid #3a2a66;font-weight:600;display:flex;gap:8px}
@@ -89,7 +91,8 @@ const dbp=new Promise((ok,ko)=>{const r=indexedDB.open('bm-music',1);
  r.onupgradeneeded=()=>{r.result.createObjectStore('tracks',{keyPath:'id'});r.result.createObjectStore('files')};
  r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
 let T=[],Q=[],qi=-1,url=null,busy=false,cd=false,gen=0,tm=null,el=0,lastT=0,wl=null;
-const V={edit:false,tab:'slow',open:{slow:'Tout',fast:'Tout'},first:'slow'};
+const VER='v10 · 25 déc. 2026';
+const V={edit:false,tab:'home',open:{slow:'Tout',fast:'Tout'},first:'slow'};
 const ld=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}};
 const P={dl:ld('bm-dl',0),fd:ld('bm-fd',null)};
 const savP=()=>{try{localStorage.setItem('bm-dl',JSON.stringify(P.dl));localStorage.setItem('bm-fd',JSON.stringify(P.fd))}catch(e){}};
@@ -244,8 +247,9 @@ const row=t=>'<div class="row" data-n="'+esc(t.name.toLowerCase())+'"><button cl
 
 let ADMIN=localStorage.getItem('bm_adm')==='1';
 function render(){
+ document.body.classList.toggle('home',V.tab==='home');
  const ib=document.querySelector('nav button[data-t=imp]');ib.style.display=ADMIN?'':'none';
- if(!ADMIN){V.edit=false;if(V.tab==='imp')V.tab='slow'}
+ if(!ADMIN){V.edit=false;if(V.tab==='imp')V.tab='home'}
  paint();
  if(V.tab==='slow'||V.tab==='fast'){
   const v=$('#view'),ed=v.querySelector('[data-edit]');if(ed&&!ADMIN)ed.remove();
@@ -255,7 +259,12 @@ function render(){
 function paint(){
  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===V.tab));
  const v=$('#view'),tab=V.tab;let h='';
- if(tab==='slow'||tab==='fast'){
+ if(tab==='home'){
+  v.innerHTML='<div style="text-align:center;padding-top:18px"><img src="logo.png" alt="Boogie Maniacs" style="height:190px"><h2 style="margin:10px 0 18px">Boogie Maniacs</h2>'
+  +'<button class="big" data-go="slow">Slow</button><button class="big" data-go="fast">Fast</button><button class="big" data-go="alt">Alterné</button>'
+  +(ADMIN?'<button class="big" data-go="imp" style="background:var(--row);color:var(--tx)">Importer</button>':'')
+  +'<p class="mu" style="font-size:12px;margin-top:22px">Version '+VER+'</p></div>';
+ }else if(tab==='slow'||tab==='fast'){
   const A=T.filter(t=>t.lib===tab),nm=tab==='slow'?'Slow':'Fast';
   if(!A.length){v.innerHTML='<p class="mu">Aucune musique '+nm+' pour l’instant. Ouvre l’onglet « Importer » pour ajouter un dossier.</p>';return}
   h='<button class="big" data-shuf="1">🔀 Shuffle '+nm+'</button><input id="sq" placeholder="🔍 Rechercher parmi '+A.length+' musiques" style="margin-top:10px"><button class="del" data-edit="1" style="margin:10px 0 0">'+(V.edit?'✔ Terminer la suppression':'🗑 Supprimer des musiques')+'</button><div class="g">'+A.map(row).join('')+'</div>';
@@ -353,6 +362,7 @@ $('#view').onclick=async e=>{
  if(d.g!==undefined){V.open[V.tab]=V.open[V.tab]===d.g?null:d.g;render()}
  else if(d.sync){localStorage.setItem('bm-auto','1');await pullCfg();await driveImport(d.sync)}
  else if(d.edit){V.edit=!V.edit;render()}
+ else if(d.go){V.tab=d.go;V.edit=false;render()}
  else if(d.rm!==undefined)await delTrack(d.rm)
  else if(d.shuf){Q=shuf(T.filter(t=>t.lib===V.tab).map(t=>t.id));play(0,true)}
  else if(d.alt){
@@ -377,6 +387,7 @@ $('#view').oninput=e=>{
  const q=e.target.value.trim().toLowerCase();
  document.querySelectorAll('.row').forEach(r=>r.style.display=r.dataset.n.includes(q)?'':'none');
 };
+document.querySelector('header').onclick=e=>{if(e.target.closest('#out'))return;V.tab='home';V.edit=false;render()};
 document.querySelector('nav').onclick=e=>{const b=e.target.closest('button');if(b){V.tab=b.dataset.t;V.edit=false;render()}};
 
 $('#pl').onclick=e=>{
